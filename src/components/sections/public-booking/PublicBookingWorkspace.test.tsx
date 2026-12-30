@@ -479,9 +479,11 @@ describe("PublicBookingWorkspace", () => {
     ).toBeEnabled();
   });
 
-  it("renders embedded checkout when Stripe creates a client secret", async () => {
+  it("keeps embedded Stripe checkout independent of page activity and pagehide", async () => {
     const user = userEvent.setup();
     stubAvailabilityRefresh();
+    const sendBeacon = vi.fn();
+    vi.stubGlobal("navigator", { userAgent: navigator.userAgent, sendBeacon });
     const actions = createActions();
 
     render(
@@ -510,6 +512,15 @@ describe("PublicBookingWorkspace", () => {
     );
 
     expect(await screen.findByText("Embedded Stripe Checkout")).toBeVisible();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(sendBeacon).not.toHaveBeenCalledWith(
+      expect.stringMatching(/checkout-(heartbeat|exit)/),
+      expect.anything(),
+    );
+    expect(fetch).not.toHaveBeenCalledWith(
+      expect.stringMatching(/checkout-(heartbeat|exit)/),
+      expect.anything(),
+    );
     expect(
       screen.queryByRole("heading", { name: "Your Details" }),
     ).not.toBeInTheDocument();

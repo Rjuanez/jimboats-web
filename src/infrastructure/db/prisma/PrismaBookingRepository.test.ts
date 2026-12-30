@@ -369,7 +369,7 @@ describe("PrismaBookingRepository", () => {
     });
   });
 
-  it("loads inactive public payment holds and records checkout heartbeats", async () => {
+  it("keeps inactive holds until the deadline and accepts legacy heartbeats", async () => {
     const client = new InMemoryBookingClient();
     const repository = new PrismaBookingRepository(client);
     const persistence = createPersistence();
@@ -420,11 +420,10 @@ describe("PrismaBookingRepository", () => {
 
     await expect(
       repository.findExpiredPaymentHolds({
-        inactiveSince: new Date("2026-06-01T10:02:00.000Z"),
         limit: 10,
         now: new Date("2026-06-01T10:02:00.000Z"),
       }),
-    ).resolves.toHaveLength(1);
+    ).resolves.toHaveLength(0);
 
     const touched = pendingBooking.touchPaymentHoldHeartbeat({
       seenAt: new Date("2026-06-01T10:01:30.000Z"),
@@ -644,7 +643,7 @@ class InMemoryBookingClient implements PrismaBookingRepositoryClient {
       args: Parameters<PrismaBookingRepositoryClient["booking"]["findMany"]>[0],
     ) => {
       const criteria = readObject(args.where);
-      const orFilters = Array.isArray(criteria.OR) ? criteria.OR : [];
+      const deadline = readObject(criteria.holdExpiresAt).lte;
 
       return [...this.records.values()]
         .filter((record) => {
@@ -652,12 +651,9 @@ class InMemoryBookingClient implements PrismaBookingRepositoryClient {
             return false;
           }
 
-          if (orFilters.length === 0) {
-            return true;
-          }
-
-          return orFilters.some((filter) =>
-            bookingMatchesFilter(record, readObject(filter)),
+          return (
+            !(deadline instanceof Date) ||
+            (record.holdExpiresAt !== null && record.holdExpiresAt <= deadline)
           );
         })
         .slice(0, args.take ?? undefined)
@@ -1045,33 +1041,6 @@ function readStringArrayFilter(input: unknown, property: string) {
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string")
     : [];
-}
-
-function bookingMatchesFilter(
-  record: PrismaBookingRecord,
-  filter: Record<string, unknown>,
-) {
-  if ("checkoutLastSeenAt" in filter) {
-    if (filter.checkoutLastSeenAt === null) {
-      return record.checkoutLastSeenAt === null;
-    }
-
-    const lte = readObject(filter.checkoutLastSeenAt).lte;
-
-    return lte instanceof Date && record.checkoutLastSeenAt !== null
-      ? record.checkoutLastSeenAt <= lte
-      : false;
-  }
-
-  if ("holdExpiresAt" in filter) {
-    const lte = readObject(filter.holdExpiresAt).lte;
-
-    return lte instanceof Date && record.holdExpiresAt !== null
-      ? record.holdExpiresAt <= lte
-      : false;
-  }
-
-  return true;
 }
 
 function readObject(input: unknown): Record<string, unknown> {
