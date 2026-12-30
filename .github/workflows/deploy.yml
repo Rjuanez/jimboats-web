@@ -51,7 +51,7 @@ jobs:
             [ -n "$file" ] || continue
 
             case "$file" in
-              .dockerignore|.env.example|.nvmrc|.storybook/*|Dockerfile|eslint.config.mjs|media/*|next-env.d.ts|next.config.ts|package.json|playwright.config.ts|pnpm-lock.yaml|postcss.config.mjs|prisma.config.mjs|prisma/*|public/*|scripts/*|src/*|tests/*|tsconfig.json|vitest.config.ts|vitest.setup.ts)
+              .dockerignore|.env.example|.github/workflows/deploy.yml|.nvmrc|.storybook/*|Dockerfile|eslint.config.mjs|media/*|next-env.d.ts|next.config.ts|package.json|playwright.config.ts|pnpm-lock.yaml|postcss.config.mjs|prisma.config.mjs|prisma/*|public/*|scripts/*|src/*|tests/*|tsconfig.json|vitest.config.ts|vitest.setup.ts)
                 app=true
                 ;;
             esac
@@ -77,7 +77,7 @@ jobs:
   verify:
     needs: changes
     if: needs.changes.outputs.app == 'true'
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -124,7 +124,7 @@ jobs:
         run: pnpm build-storybook
 
       - name: Install Playwright Chromium
-        run: pnpm exec playwright install chromium
+        run: pnpm exec playwright install --with-deps chromium
 
       - name: Responsive checks
         run: pnpm test:responsive
