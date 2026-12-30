@@ -94,6 +94,30 @@ describe("StripeDepositPaymentProvider", () => {
     if (type === "checkout.session.completed" && !paid) expect(result).not.toHaveProperty("providerSessionId");
   });
 
+  it("accepts checkout expiry only with a valid Stripe signature", async () => {
+    const secret = "whsec_test";
+    const provider = new StripeDepositPaymentProvider({
+      secretKey: "sk_test",
+      webhookSecret: secret,
+    });
+    const payload = JSON.stringify({
+      id: "evt_expired",
+      type: "checkout.session.expired",
+      created: 1_780_316_520,
+      object: "event",
+      data: { object: { id: "cs_test_123", object: "checkout.session", status: "expired" } },
+    });
+    const signature = Stripe.webhooks.generateTestHeaderString({ payload, secret });
+    await expect(provider.parseWebhook({ rawBody: payload, signature })).resolves.toMatchObject({
+      eventType: "checkout.session.expired",
+      providerSessionId: "cs_test_123",
+    });
+    await expect(provider.parseWebhook({
+      rawBody: payload.replace("cs_test_123", "cs_test_other"),
+      signature,
+    })).rejects.toThrow();
+  });
+
   it("verifies and normalizes checkout session completed webhooks", async () => {
     const webhookSecret = "whsec_test_secret";
     const provider = new StripeDepositPaymentProvider({

@@ -933,8 +933,9 @@ describe("Booking use cases", () => {
     });
   });
 
-  it("releases expired payment holds before creating a new public checkout", async () => {
+  it("releases expired simulator holds before creating a new local checkout", async () => {
     const dependencies = createDependencies();
+    dependencies.paymentProvider.sessionId = "local_test";
     await new CreatePublicBookingCheckoutUseCase(
       dependencies.bookings,
       dependencies.ids,
@@ -971,42 +972,105 @@ describe("Booking use cases", () => {
     });
   });
 
-  it("releases inactive payment holds before creating a new public checkout", async () => {
-    const dependencies = createDependencies();
+  it.each(["10:02:01", "10:05:32", "10:10:00", "10:25:00", "10:31:00"])(
+    "keeps Stripe checkout exclusive without heartbeats at %s until the paid event arrives",
+    async (time) => {
+      const { bookings, ids, clock, paymentProvider } = createDependencies();
+      const cleanup = new ReleaseExpiredBookingHoldsUseCase(bookings, clock);
+      const checkout = new CreatePublicBookingCheckoutUseCase(
+        bookings,
+        ids,
+        clock,
+        paymentProvider,
+        undefined,
+        undefined,
+        cleanup,
+      );
+      await checkout.execute(createPublicCheckoutCommand());
+      bookings.setOverlaps([
+        {
+          id: "calendar-booking-1",
+          protectedEndAt: new Date("2026-06-10T12:30:00.000Z"),
+          protectedStartAt: new Date("2026-06-10T07:30:00.000Z"),
+        },
+      ]);
+      bookings.advanceClock(new Date(`2026-06-01T${time}.000Z`));
+      await expect(cleanup.execute({ limit: 100 })).resolves.toEqual({
+        expiredBookingIds: [],
+      });
+      await expect(
+        checkout.execute(createPublicCheckoutCommand()),
+      ).rejects.toMatchObject({ code: "CALENDAR_BLOCK_OVERLAP" });
+      expect(bookings.releasedHolds).toHaveLength(0);
+      expect((await bookings.findById("booking-1"))?.status).toBe(
+        "PENDING_PAYMENT",
+      );
+
+      paymentProvider.nextEvent = stripeCompletedEvent({
+        occurredAt: time === "10:31:00"
+          ? new Date("2026-06-01T10:29:59.000Z")
+          : clock.now(),
+      });
+      const webhook = new HandleDepositPaymentWebhookUseCase(
+        bookings,
+        clock,
+        paymentProvider,
+      );
+      const command = { rawBody: "paid", signature: "stripe-signature" };
+      await expect(webhook.execute(command)).resolves.toMatchObject({
+        action: "PROCESSED",
+      });
+      await expect(webhook.execute(command)).resolves.toMatchObject({
+        action: "DUPLICATE",
+      });
+      expect(bookings.depositSucceeded?.booking.status).toBe("CONFIRMED");
+      expect(bookings.depositSucceeded?.outboxEvents).toHaveLength(1);
+    },
+  );
+
+  it("ignores a stale pagehide beacon and releases only on Stripe expiry", async () => {
+    const { bookings, ids, clock, paymentProvider } = createDependencies();
     await new CreatePublicBookingCheckoutUseCase(
-      dependencies.bookings,
-      dependencies.ids,
-      dependencies.clock,
-      dependencies.paymentProvider,
+      bookings,
+      ids,
+      clock,
+      paymentProvider,
     ).execute(createPublicCheckoutCommand());
-    dependencies.bookings.advanceClock(new Date("2026-06-01T10:02:01.000Z"));
-    dependencies.bookings.setOverlaps([
-      {
-        id: "calendar-booking-1",
-        protectedEndAt: new Date("2026-06-10T12:30:00.000Z"),
-        protectedStartAt: new Date("2026-06-10T07:30:00.000Z"),
-      },
-    ]);
+    const exit = new ExitPublicBookingCheckoutUseCase(bookings, clock);
+    await expect(
+      exit.execute({ providerSessionId: "cs_test_123" }),
+    ).resolves.toMatchObject({ action: "IGNORED" });
+    expect(bookings.releasedHolds).toHaveLength(0);
+    expect((await bookings.findById("booking-1"))?.status).toBe("PENDING_PAYMENT");
 
-    const result = await new CreatePublicBookingCheckoutUseCase(
-      dependencies.bookings,
-      dependencies.ids,
-      dependencies.clock,
-      dependencies.paymentProvider,
-      undefined,
-      undefined,
-      new ReleaseExpiredBookingHoldsUseCase(
-        dependencies.bookings,
-        dependencies.clock,
-      ),
-    ).execute(createPublicCheckoutCommand());
-
-    expect(result.bookingId).toBe("booking-1");
-    expect(
-      dependencies.bookings.releasedHolds[0]?.booking.toSnapshot(),
-    ).toMatchObject({
-      status: "EXPIRED",
+    bookings.advanceClock(new Date("2026-06-01T10:30:01.000Z"));
+    paymentProvider.nextEvent = {
+      ...stripeCompletedEvent(),
+      eventId: "evt_expired",
+      eventType: "checkout.session.expired",
+      occurredAt: clock.now(),
+      failureReason: "Stripe checkout session expired.",
+      providerPaymentIntentId: null,
+      rawPayload: { id: "evt_expired", type: "checkout.session.expired" },
+    };
+    const handler = new HandleDepositPaymentWebhookUseCase(
+      bookings,
+      clock,
+      paymentProvider,
+    );
+    const command = { rawBody: "expired", signature: "stripe-signature" };
+    await expect(handler.execute(command)).resolves.toMatchObject({
+      action: "PROCESSED",
     });
+    await expect(handler.execute(command)).resolves.toMatchObject({
+      action: "IGNORED",
+    });
+    expect(bookings.depositFailed?.booking.status).toBe("EXPIRED");
+    expect(bookings.depositFailed?.paymentRecord.toSnapshot().status).toBe(
+      "CANCELLED",
+    );
+    expect(bookings.depositFailed?.calendarBlockId).toBe("calendar-booking-1");
+    expect(bookings.depositSucceeded).toBeNull();
   });
 
   it("records public checkout heartbeat while payment is pending", async () => {
@@ -1038,8 +1102,9 @@ describe("Booking use cases", () => {
     });
   });
 
-  it("marks pending public checkout holds as exited", async () => {
+  it("still lets a customer abandon the local simulator", async () => {
     const dependencies = createDependencies();
+    dependencies.paymentProvider.sessionId = "local_test";
     await new CreatePublicBookingCheckoutUseCase(
       dependencies.bookings,
       dependencies.ids,
@@ -1051,7 +1116,7 @@ describe("Booking use cases", () => {
       dependencies.bookings,
       dependencies.clock,
     ).execute({
-      providerSessionId: "cs_test_123",
+      providerSessionId: "local_test",
     });
 
     expect(result).toEqual({
@@ -1449,24 +1514,16 @@ class InMemoryBookingRepository implements BookingRepository {
   }
 
   async findExpiredPaymentHolds(input: {
-    inactiveSince?: Date;
     limit: number;
     now: Date;
   }) {
     return [...this.bookings.values()]
       .filter((booking) => {
         const snapshot = booking.toSnapshot();
-        const expiredByLimit =
-          snapshot.holdExpiresAt !== null &&
-          new Date(snapshot.holdExpiresAt) <= input.now;
-        const expiredByInactivity =
-          input.inactiveSince !== undefined &&
-          (snapshot.checkoutLastSeenAt === null ||
-            new Date(snapshot.checkoutLastSeenAt) <= input.inactiveSince);
-
         return (
           snapshot.status === "PENDING_PAYMENT" &&
-          (expiredByLimit || expiredByInactivity)
+          snapshot.holdExpiresAt !== null &&
+          new Date(snapshot.holdExpiresAt) <= input.now
         );
       })
       .slice(0, input.limit)
@@ -1688,11 +1745,12 @@ class InMemoryBookingRepository implements BookingRepository {
 
 class FakeDepositPaymentProvider implements DepositPaymentProvider {
   nextEvent: DepositPaymentWebhookEvent = stripeCompletedEvent();
+  sessionId = "cs_test_123";
 
   async createCheckoutSession() {
     return {
       clientSecret: "cs_test_embedded_secret",
-      providerSessionId: "cs_test_123",
+      providerSessionId: this.sessionId,
     };
   }
 
@@ -1721,7 +1779,7 @@ function stripeCompletedEvent(
       { eventType: "checkout.session.completed" }
     >
   > = {},
-): DepositPaymentWebhookEvent {
+): Extract<DepositPaymentWebhookEvent, { eventType: "checkout.session.completed" }> {
   return {
     amountTotalMinor: 10_000,
     bookingId: "booking-1",

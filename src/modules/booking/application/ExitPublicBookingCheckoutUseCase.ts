@@ -27,6 +27,11 @@ export class ExitPublicBookingCheckoutUseCase {
       );
     }
 
+    // Older clients send an exit beacon during bank redirects as well.
+    if (!providerSessionId.startsWith("local_")) {
+      return { action: "IGNORED", bookingId: null };
+    }
+
     const bookingPayment =
       await this.bookings.findByPaymentProviderSessionId(providerSessionId);
 

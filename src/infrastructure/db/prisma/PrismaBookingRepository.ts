@@ -391,31 +391,9 @@ export class PrismaBookingRepository implements BookingRepository {
   }
 
   async findExpiredPaymentHolds(input: {
-    inactiveSince?: Date;
     limit: number;
     now: Date;
   }) {
-    const expirationFilters: Array<Record<string, unknown>> = [
-      {
-        holdExpiresAt: {
-          lte: input.now,
-        },
-      },
-    ];
-
-    if (input.inactiveSince) {
-      expirationFilters.push(
-        {
-          checkoutLastSeenAt: {
-            lte: input.inactiveSince,
-          },
-        },
-        {
-          checkoutLastSeenAt: null,
-        },
-      );
-    }
-
     const records = await this.prisma.booking.findMany({
       include: bookingInclude,
       orderBy: {
@@ -423,7 +401,7 @@ export class PrismaBookingRepository implements BookingRepository {
       },
       take: input.limit,
       where: {
-        OR: expirationFilters,
+        holdExpiresAt: { lte: input.now },
         status: "PENDING_PAYMENT",
       },
     });

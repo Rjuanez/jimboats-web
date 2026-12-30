@@ -3,8 +3,6 @@ import type { ReleaseCouponRedemptionUseCase } from "@/modules/coupons/applicati
 import type { BookingClock } from "./ports/BookingClock";
 import type { BookingRepository } from "./ports/BookingRepository";
 
-const checkoutHeartbeatTimeoutMs = 2 * 60_000;
-
 export type ReleaseExpiredBookingHoldsResultDto = {
   expiredBookingIds: string[];
 };
@@ -22,7 +20,6 @@ export class ReleaseExpiredBookingHoldsUseCase {
   }): Promise<ReleaseExpiredBookingHoldsResultDto> {
     const now = input.now ?? this.clock.now();
     const expiredHolds = await this.bookings.findExpiredPaymentHolds({
-      inactiveSince: new Date(now.getTime() - checkoutHeartbeatTimeoutMs),
       limit: input.limit,
       now,
     });
@@ -31,7 +28,13 @@ export class ReleaseExpiredBookingHoldsUseCase {
     for (const bookingPayment of expiredHolds) {
       const snapshot = bookingPayment.booking.toSnapshot();
 
-      if (snapshot.status !== "PENDING_PAYMENT") {
+      // Only the local simulator lacks a signed checkout.session.expired event.
+      // Stripe may already have the payment while its webhook is in transit.
+      const { providerSessionId } = bookingPayment.paymentRecord.toSnapshot();
+      if (
+        snapshot.status !== "PENDING_PAYMENT" ||
+        !providerSessionId?.startsWith("local_")
+      ) {
         continue;
       }
 

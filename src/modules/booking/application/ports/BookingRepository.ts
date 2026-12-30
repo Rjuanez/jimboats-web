@@ -278,7 +278,6 @@ export type BookingRepository = {
     providerSessionId: string,
   ): Promise<BookingPaymentReadModel | null>;
   findExpiredPaymentHolds(input: {
-    inactiveSince?: Date;
     limit: number;
     now: Date;
   }): Promise<BookingPaymentReadModel[]>;
